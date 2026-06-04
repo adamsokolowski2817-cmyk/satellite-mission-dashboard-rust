@@ -1,0 +1,11 @@
+target/
+
+openmct-client/node_modules/
+
+data/current.tle
+data/current.json
+
+.idea/
+.vscode/
+
+.DS_Store

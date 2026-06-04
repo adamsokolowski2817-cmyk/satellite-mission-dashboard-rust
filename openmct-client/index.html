@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, shrink-to-fit=no" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <title>Open MCT</title>
+
+    <link rel="stylesheet" href="/openmct/espressoTheme.css">
+    <script src="/openmct/openmct.js"></script>
+</head>
+
+<body>
+<div id="app"></div>
+
+<script>
+    const THIRTY_SECONDS = 30 * 1000;
+    const ONE_MINUTE = THIRTY_SECONDS * 2;
+    const FIVE_MINUTES = ONE_MINUTE * 5;
+    const FIFTEEN_MINUTES = FIVE_MINUTES * 3;
+    const THIRTY_MINUTES = FIFTEEN_MINUTES * 2;
+    const ONE_HOUR = THIRTY_MINUTES * 2;
+    const TWO_HOURS = ONE_HOUR * 2;
+    const ONE_DAY = ONE_HOUR * 24;
+
+    openmct.install(openmct.plugins.LocalStorage());
+    openmct.install(openmct.plugins.Espresso());
+    openmct.install(openmct.plugins.MyItems());
+    openmct.install(openmct.plugins.UTCTimeSystem());
+
+    openmct.install(
+        openmct.plugins.Conductor({
+            menuOptions: [
+                {
+                    name: 'Realtime',
+                    timeSystem: 'utc',
+                    clock: 'local',
+                    clockOffsets: {
+                        start: -THIRTY_MINUTES,
+                        end: THIRTY_SECONDS
+                    }
+                }
+            ]
+        })
+    );
+
+    openmct.install(openmct.plugins.LADTable());
+    openmct.install(openmct.plugins.Filters(['table', 'telemetry.plot.overlay']));
+    openmct.install(openmct.plugins.Clock({ enableClockIndicator: true }));
+
+    document.addEventListener('DOMContentLoaded', function () {
+        openmct.install(function SatelliteTelemetryPlugin(openmct) {
+            openmct.types.addType('satellite.telemetry', {
+                name: 'Satellite Telemetry',
+                description: 'Live telemetry from Rust SGP4 backend.',
+                cssClass: 'icon-telemetry'
+            });
+
+            const telemetryChannels = {
+                altitude: {
+                    name: 'Altitude',
+                    dataKey: 'altitude_km',
+                    units: 'km'
+                },
+                velocity: {
+                    name: 'Velocity',
+                    dataKey: 'velocity_km_s',
+                    units: 'km/s'
+                },
+                latitude: {
+                    name: 'Latitude',
+                    dataKey: 'latitude',
+                    units: 'deg'
+                },
+                longitude: {
+                    name: 'Longitude',
+                    dataKey: 'longitude',
+                    units: 'deg'
+                }
+            };
+
+            openmct.objects.addRoot({
+                namespace: 'satellite',
+                key: 'dashboard'
+            });
+
+            openmct.objects.addProvider('satellite', {
+                get: async function (identifier) {
+                    if (identifier.key === 'dashboard') {
+                        return {
+                            identifier,
+                            name: 'ISS Telemetry',
+                            type: 'folder',
+                            location: 'ROOT'
+                        };
+                    }
+
+                    const channel = telemetryChannels[identifier.key];
+
+                    if (channel) {
+                        return {
+                            identifier,
+                            name: channel.name,
+                            type: 'satellite.telemetry',
+                            telemetry: {
+                                values: [
+                                    {
+                                        key: 'utc',
+                                        source: 'timestamp',
+                                        name: 'Time',
+                                        format: 'utc',
+                                        hints: {
+                                            domain: 1
+                                        }
+                                    },
+                                    {
+                                        key: 'value',
+                                        name: channel.name,
+                                        units: channel.units,
+                                        format: 'float',
+                                        hints: {
+                                            range: 1
+                                        }
+                                    }
+                                ]
+                            },
+                            location: 'satellite:dashboard'
+                        };
+                    }
+                }
+            });
+
+            openmct.composition.addProvider({
+                appliesTo(domainObject) {
+                    return domainObject.identifier.namespace === 'satellite'
+                        && domainObject.identifier.key === 'dashboard';
+                },
+
+                load() {
+                    return Promise.resolve([
+                        { namespace: 'satellite', key: 'altitude' },
+                        { namespace: 'satellite', key: 'velocity' },
+                        { namespace: 'satellite', key: 'latitude' },
+                        { namespace: 'satellite', key: 'longitude' }
+                    ]);
+                }
+            });
+
+            openmct.telemetry.addProvider({
+                supportsRequest(domainObject) {
+                    return domainObject.identifier.namespace === 'satellite'
+                        && telemetryChannels[domainObject.identifier.key];
+                },
+
+                request(domainObject) {
+                    const channel = telemetryChannels[domainObject.identifier.key];
+
+                    return fetch('http://localhost:8090/telemetry/current')
+                        .then(response => response.json())
+                        .then(data => {
+                            return [
+                                {
+                                    timestamp: data.timestamp * 1000,
+                                    value: data[channel.dataKey]
+                                }
+                            ];
+                        });
+                },
+
+                supportsSubscribe(domainObject) {
+                    return domainObject.identifier.namespace === 'satellite'
+                        && telemetryChannels[domainObject.identifier.key];
+                },
+
+                subscribe(domainObject, callback) {
+                    const channel = telemetryChannels[domainObject.identifier.key];
+
+                    const interval = setInterval(async () => {
+                        const response = await fetch('http://localhost:8090/telemetry/current');
+                        const data = await response.json();
+
+                        callback({
+                            timestamp: data.timestamp * 1000,
+                            value: data[channel.dataKey]
+                        });
+                    }, 1000);
+
+                    return function unsubscribe() {
+                        clearInterval(interval);
+                    };
+                }
+            });
+        });
+
+        openmct.start();
+    });
+</script>
+</body>
+</html>
